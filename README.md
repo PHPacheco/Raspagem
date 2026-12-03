@@ -4,7 +4,7 @@ Projeto didático para estudar raspagem de HTML, normalização de dados, SQLite
 
 ## Panela Aberta
 
-A aplicação web da Unidade 4 recomenda receitas a partir dos ingredientes disponíveis. Usa o catálogo da disciplina, estimativas nutricionais da USDA e Qwen pelo Workers AI. Consulte o [roteiro de execução, avaliação e publicação no Cloudflare](chatbot-web/README.md).
+A aplicação web da Unidade 4 recomenda receitas a partir dos ingredientes disponíveis. Usa o catálogo da disciplina, estimativas nutricionais da USDA e pode consultar o Gemini da Aula 13 ou o Qwen pelo Workers AI. Consulte o [roteiro de execução, avaliação e publicação no Cloudflare](chatbot-web/README.md).
 
 ## Aviso de conformidade
 

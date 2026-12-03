@@ -5,11 +5,11 @@ import { rankRecipes, readMessage } from "../functions/lib/recommender.js";
 
 const example = "Tenho banana, aveia, cacau e ovos.";
 
-async function post(body, AI) {
+async function post(body, env) {
   const request = new Request("https://example.test/api/chat", {
     method: "POST", body: JSON.stringify(body)
   });
-  const response = await onRequest({ request, env: { AI } });
+  const response = await onRequest({ request, env });
   return { status: response.status, ...(await response.json()) };
 }
 
@@ -63,8 +63,9 @@ test("allows AI to choose only retrieved candidates and preserves the recipe det
       }) } }] };
     }
   };
-  const result = await post({ message }, model);
+  const result = await post({ message }, { AI: model });
   assert.equal(result.mode, "ai");
+  assert.equal(result.provider, "workers-ai");
   assert.notEqual(result.recipes[0].id, base.recipes[0].id);
   assert.match(result.reply, /Eu começaria/);
   assert.deepEqual(result.recipes[0], base.recipes.find((recipe) => recipe.id === result.recipes[0].id));
@@ -72,12 +73,44 @@ test("allows AI to choose only retrieved candidates and preserves the recipe det
 
 test("uses the deterministic response if the AI fails or invents a recipe ID", async () => {
   const baseline = await post({ message: example, useAi: false });
-  const unavailable = await post({ message: example }, { run: async () => { throw Error("service unavailable"); } });
-  const invalid = await post({ message: example }, { run: async () => ({
+  const unavailable = await post({ message: example }, { AI: { run: async () => { throw Error("service unavailable"); } } });
+  const invalid = await post({ message: example }, { AI: { run: async () => ({
     response: { recipeId: "unlisted", reason: "ingredients", intro: "Eu começaria por esta opção." }
-  }) });
+  }) } });
   assert.deepEqual(unavailable, baseline);
   assert.deepEqual(invalid, baseline);
+});
+
+test("uses the Aula 13 Gemini key on the server and falls back if Gemini is unavailable", async (t) => {
+  const apiKey = "gemini-test-key";
+  let available = true;
+  const mock = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent");
+    assert.equal(options.headers["x-goog-api-key"], apiKey);
+    assert.equal(options.method, "POST");
+    const body = JSON.parse(options.body);
+    assert.equal(body.generationConfig.responseMimeType, "application/json");
+    assert.ok(body.systemInstruction.parts[0].text.length > 0);
+
+    if (!available) return new Response(null, { status: 429 });
+    const input = JSON.parse(body.contents[0].parts[0].text);
+    assert.equal(input.message, example);
+    const value = input.candidates
+      ? { recipeId: "189421", reason: "ingredients", intro: "Esta opção aproveita bem o que você tem." }
+      : { available: ["banana", "aveia", "cacau", "ovo"] };
+    return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(value) }] } }] });
+  });
+
+  const result = await post({ message: example }, { GOOGLE_API_KEY: apiKey });
+  assert.equal(mock.mock.callCount(), 2);
+  assert.equal(result.mode, "ai");
+  assert.equal(result.provider, "gemini");
+  assert.equal(result.recipes[0].id, "189421");
+  assert.ok(!JSON.stringify(result).includes(apiKey));
+
+  available = false;
+  const fallback = await post({ message: example }, { GOOGLE_API_KEY: apiKey });
+  assert.deepEqual(fallback, await post({ message: example, useAi: false }));
 });
 
 test("does not recommend a zero-match recipe and limits invalid messages", async () => {

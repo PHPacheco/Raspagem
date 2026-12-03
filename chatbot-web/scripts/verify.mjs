@@ -49,6 +49,7 @@ for (const useAi of [false, true]) {
       cenário: scenario,
       solicitação: useAi ? "automática" : "regras",
       modo: result.mode,
+      provedor: result.provider ?? "—",
       primeira: result.recipes[0]?.title ?? "—",
       faltantes: result.recipes[0]?.missingIngredients.length ?? "—",
       ms: result.ms
@@ -58,5 +59,5 @@ for (const useAi of [false, true]) {
 }
 
 console.table(rows);
-if (requireAi) assert.ok(expectations.every((mode) => mode === "ai"), "Confira o binding AI e a resposta do modelo no Cloudflare.");
+if (requireAi) assert.ok(expectations.every((mode) => mode === "ai"), "Confira a configuração do provedor de IA e a resposta do modelo.");
 console.log("Catálogo, fonte, macros, filtros e continuidade verificados.");

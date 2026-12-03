@@ -1,6 +1,7 @@
 import { fold, rankRecipes, ruleReply, validateState } from "./recommender.js";
 
-const MODEL = "@cf/qwen/qwen3.8-27b";
+const GEMINI_MODEL = "gemini-3.1-flash-lite";
+const WORKERS_MODEL = "@cf/qwen/qwen3.8-27b";
 const INTENT_PROMPT = [
   "Analise a última mensagem para um recomendador de receitas em português.",
   "Retorne exclusivamente um objeto JSON com available, unavailable e excluded (listas de nomes de ingredientes),",
@@ -29,20 +30,62 @@ function getObject(output) {
   return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
 }
 
-async function ask(ai, prompt, data, timeoutMs) {
+async function generateGemini(apiKey, prompt, content, signal) {
+  const response = await fetch(
+    "https://generativelanguage.googleapis.com/v1beta/models/" + GEMINI_MODEL + ":generateContent",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: prompt }] },
+        contents: [{ role: "user", parts: [{ text: content }] }],
+        generationConfig: { temperature: 0.2, maxOutputTokens: 700, responseMimeType: "application/json" }
+      }),
+      redirect: "error",
+      signal
+    }
+  );
+  if (!response.ok) throw new Error("Gemini HTTP " + response.status);
+
+  const result = await response.json();
+  return result.candidates?.[0]?.content?.parts
+    ?.filter((part) => !part.thought && typeof part.text === "string")
+    .map((part) => part.text)
+    .join("") ?? "";
+}
+
+function inferenceProvider(env) {
+  const apiKey = typeof env?.GOOGLE_API_KEY === "string" ? env.GOOGLE_API_KEY.trim() : "";
+  if (apiKey) {
+    return {
+      name: "gemini",
+      generate: (prompt, content, signal) => generateGemini(apiKey, prompt, content, signal)
+    };
+  }
+  if (typeof env?.AI?.run !== "function") return null;
+  return {
+    name: "workers-ai",
+    generate: (prompt, content) => env.AI.run(WORKERS_MODEL, {
+      messages: [{ role: "system", content: prompt }, { role: "user", content }],
+      temperature: 0.2,
+      reasoning_effort: "low",
+      max_completion_tokens: 700
+    })
+  };
+}
+
+async function ask(provider, prompt, data, timeoutMs) {
+  const controller = new AbortController();
   let timer;
   try {
     const result = await Promise.race([
-      ai.run(MODEL, {
-        messages: [
-          { role: "system", content: prompt },
-          { role: "user", content: JSON.stringify(data) }
-        ],
-        temperature: 0.2,
-        reasoning_effort: "low",
-        max_completion_tokens: 700
-      }),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), timeoutMs); })
+      provider.generate(prompt, JSON.stringify(data), controller.signal),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error("timeout"));
+        }, timeoutMs);
+      })
     ]);
     return getObject(result);
   } catch {
@@ -124,21 +167,23 @@ function explanation(state, chosen, reason) {
   return lead;
 }
 
-export async function recommendWithAI(ai, message, ruleState) {
-  if (typeof ai?.run !== "function") return null;
-  const intent = await ask(ai, INTENT_PROMPT, { message }, 6500);
+export async function recommendWithAI(env, message, ruleState) {
+  const provider = inferenceProvider(env);
+  if (!provider) return null;
+  const intent = await ask(provider, INTENT_PROMPT, { message }, 6500);
   const state = intent ? mergeIntent(ruleState, intent, message) : ruleState;
   const results = rankRecipes(state);
   if (!results.length) return null;
 
   const candidates = eligibleForReranking(results);
-  const answer = await ask(ai, REPLY_PROMPT, { message, preferences: state, candidates: candidates.map(candidateData) }, 7500);
+  const answer = await ask(provider, REPLY_PROMPT, { message, preferences: state, candidates: candidates.map(candidateData) }, 7500);
   const chosen = candidates.find((item) => item.card.id === answer?.recipeId);
   const intro = typeof answer?.intro === "string" ? answer.intro.trim() : "";
   if (!chosen || !["ingredients", "quick", "budget"].includes(answer.reason) ||
       !intro || intro.length > 180 || /[\n\r<>0-9]|https?:/i.test(intro)) return null;
 
   return {
+    provider: provider.name,
     reply: intro + " " + explanation(state, chosen, answer.reason),
     results: [chosen, ...results.filter((item) => item !== chosen)].slice(0, 3),
     state,

@@ -1,5 +1,5 @@
 import { rankRecipes, readMessage, ruleReply } from "../lib/recommender.js";
-import { recommendWithAI } from "../lib/workers-ai.js";
+import { recommendWithAI } from "../lib/recipe-ai.js";
 
 const MAX_BODY_BYTES = 8192;
 
@@ -50,13 +50,14 @@ export async function onRequest({ request, env }) {
   if (message.length > 600) return json({ error: "Use no máximo 600 caracteres." }, 400);
 
   const state = readMessage(message, body.state);
-  const assisted = body.useAi === false ? null : await recommendWithAI(env?.AI, message, state);
+  const assisted = body.useAi === false ? null : await recommendWithAI(env, message, state);
   if (assisted) {
     return json({
       reply: assisted.reply,
       recipes: assisted.results.map(({ card }) => card),
       state: assisted.state,
-      mode: "ai"
+      mode: "ai",
+      provider: assisted.provider
     });
   }
   const results = rankRecipes(state).slice(0, 3);
